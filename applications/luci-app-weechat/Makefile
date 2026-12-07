@@ -8,6 +8,6 @@ LUCI_DEPENDS:=+luci-base +weechat +rpcd-mod-ucode
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=Josef Schlehofer <pepe.schlehofer@gmail.com>
 
-include ../../luci.mk
+include $(TOPDIR)/feeds/luci/luci.mk
 
 # call BuildPackage - OpenWrt buildroot signature
