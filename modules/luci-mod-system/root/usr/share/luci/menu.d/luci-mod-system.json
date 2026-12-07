@@ -34,21 +34,9 @@
 		}
 	},
 
-	"admin/system/admin/pwpolicy": {
-		"title": "Password Policy",
-		"order": 2,
-		"action": {
-			"type": "view",
-			"path": "system/pwpolicy"
-		},
-		"depends": {
-			"acl": [ "luci-mod-system-pwpolicy" ]
-		}
-	},
-
 	"admin/system/admin/dropbear": {
 		"title": "SSH Access",
-		"order": 5,
+		"order": 2,
 		"action": {
 			"type": "view",
 			"path": "system/dropbear"
@@ -61,7 +49,7 @@
 
 	"admin/system/admin/sshkeys": {
 		"title": "SSH-Keys",
-		"order": 6,
+		"order": 3,
 		"action": {
 			"type": "view",
 			"path": "system/sshkeys"
@@ -74,7 +62,7 @@
 
 	"admin/system/admin/uhttpd": {
 		"title": "HTTP(S) Access",
-		"order": 7,
+		"order": 4,
 		"action": {
 			"type": "view",
 			"path": "system/uhttpd"
@@ -87,25 +75,13 @@
 
 	"admin/system/admin/repokeys": {
 		"title": "Repo Public Keys",
-		"order": 8,
+		"order": 5,
 		"action": {
 			"type": "view",
 			"path": "system/repokeys"
 		},
 		"depends": {
 			"acl": [ "luci-mod-system-repokeys" ]
-		}
-	},
-
-	"admin/system/plugins": {
-		"title": "Plugins",
-		"order": 4,
-		"action": {
-			"type": "view",
-			"path": "system/plugins"
-		},
-		"depends": {
-			"acl": [ "luci-mod-system-plugins" ]
 		}
 	},
 
@@ -123,7 +99,7 @@
 
 	"admin/system/crontab": {
 		"title": "Scheduled Tasks",
-		"order": 46,
+		"order": 47,
 		"action": {
 			"type": "view",
 			"path": "system/crontab"
@@ -135,7 +111,7 @@
 
 	"admin/system/mounts": {
 		"title": "Mount Points",
-		"order": 50,
+		"order": 46,
 		"action": {
 			"type": "view",
 			"path": "system/mounts"
@@ -173,7 +149,7 @@
 
 	"admin/system/reboot": {
 		"title": "Reboot",
-		"order": 90,
+		"order": 89,
 		"action": {
 			"type": "view",
 			"path": "system/reboot"

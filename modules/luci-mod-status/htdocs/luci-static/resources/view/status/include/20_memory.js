@@ -31,19 +31,21 @@ return baseclass.extend({
 		var mem = L.isObject(systeminfo.memory) ? systeminfo.memory : {},
 		    swap = L.isObject(systeminfo.swap) ? systeminfo.swap : {};
 
-		var fields = [
-			_('Total Available'), (mem.available) ? mem.available : (mem.total && mem.free && mem.buffered) ? mem.free + mem.buffered : null, mem.total,
-			_('Used'),            (mem.total && mem.free) ? (mem.total - mem.free) : null, mem.total,
-		];
+		// MemAvailable already accounts for reclaimable buffers and cache.
+		var available = (mem.available != null) ? mem.available :
+			(mem.free != null) ? mem.free + (mem.buffered || 0) : null;
+		if (available != null)
+			available = Math.min(mem.total ?? Infinity, Math.max(0, available));
 
-		if (mem.buffered)
-			fields.push(_('Buffered'), mem.buffered, mem.total);
+		var fields = [
+			_('Used'), (mem.total && mem.available) ? (mem.total - available): null, mem.total,
+		];
 
 		if (mem.cached)
 			fields.push(_('Cached'), mem.cached, mem.total);
 
 		if (swap.total > 0)
-			fields.push(_('Swap free'), swap.free, swap.total);
+			fields.push(_('Swap used'), swap.total - swap.free, swap.total);
 
 		var table = E('table', { 'class': 'table' });
 

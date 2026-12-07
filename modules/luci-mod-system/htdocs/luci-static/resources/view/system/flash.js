@@ -12,10 +12,57 @@ const callSystemValidateFirmwareImage = rpc.declare({
 	object: 'system',
 	method: 'validate_firmware_image',
 	params: [ 'path' ],
-	expect: { '': { valid: false, forceable: true } }
+	expect: { '': { valid: false, forcable: true } }
 });
 
-function findStorageSize(procmtd, procpart) {
+function getBlockDevice(name) {
+	const diskPatterns = [
+		/^(sd[a-z]+)$/,
+		/^(sd[a-z]+)\d+$/,
+		/^(vd[a-z]+)$/,
+		/^(vd[a-z]+)\d+$/,
+		/^(xvd[a-z]+)$/,
+		/^(xvd[a-z]+)\d+$/,
+		/^(hd[a-z]+)$/,
+		/^(hd[a-z]+)\d+$/,
+		/^(mmcblk\d+)$/,
+		/^(mmcblk\d+)p\d+$/,
+		/^(nvme\d+n\d+)$/,
+		/^(nvme\d+n\d+)p\d+$/
+	];
+
+	for (const pattern of diskPatterns) {
+		const match = name.match(pattern);
+
+		if (match)
+			return match[1];
+	}
+
+	return null;
+}
+
+function findMountedDisk(procmounts) {
+	const preferredMounts = new Set([ '/', '/rom', '/boot', '/boot/efi' ]);
+	const mountedDisks = new Set();
+
+	procmounts.split(/\n/).forEach(function(ln) {
+		const fields = ln.trim().split(/\s+/);
+		const source = fields[0];
+		const target = fields[1];
+
+		if (!preferredMounts.has(target) || !source || !source.startsWith('/dev/'))
+			return;
+
+		const disk = getBlockDevice(source.substring(5));
+
+		if (disk)
+			mountedDisks.add(disk);
+	});
+
+	return mountedDisks;
+}
+
+function findStorageSize(procmtd, procpart, procmounts) {
 	let kernsize = 0, rootsize = 0, wholesize = 0;
 
 	procmtd.split(/\n/).forEach(function(ln) {
@@ -48,19 +95,70 @@ function findStorageSize(procmtd, procpart) {
 	else if (kernsize > 0 && rootsize > kernsize)
 		return kernsize + rootsize;
 
+	const mountedDisks = findMountedDisk(procmounts);
+	const disks = {};
+	const partitionedDisks = new Set();
+
 	procpart.split(/\n/).forEach(function(ln) {
 		const match = ln.match(/^\s*\d+\s+\d+\s+(\d+)\s+(\S+)$/);
-		if (match) {
-			const size = parseInt(match[1], 10);
+		if (!match)
+			return;
 
-			if (!match[2].match(/\d/) && size > 2048 && wholesize == 0)
-				wholesize = size * 1024;
+		const size = parseInt(match[1], 10) * 1024;
+		const name = match[2];
+		const disk = getBlockDevice(name);
+
+		if (!disk || size <= 2048 * 1024)
+			return;
+
+		if (name == disk) {
+			disks[disk] = size;
+			return;
 		}
+
+		partitionedDisks.add(disk);
 	});
+
+	for (const disk of mountedDisks) {
+		if (disks[disk] > wholesize)
+			wholesize = disks[disk];
+	}
+
+	if (wholesize > 0)
+		return wholesize;
+
+	for (const disk of partitionedDisks) {
+		if (disks[disk] > wholesize)
+			wholesize = disks[disk];
+	}
 
 	return wholesize;
 }
 
+
+function loadEmmcPartitions() {
+	const devices = Object.create(null);
+
+	return L.resolveDefault(fs.list('/sys/class/block'), []).then(entries =>
+		Promise.all(entries.filter(entry => /^mmcblk\d+(?:p\d+|boot[01])$/.test(entry.name)).map(async entry => {
+			const name = entry.name;
+			const disk = name.match(/^(mmcblk\d+)/)[1];
+			devices[disk] ??= L.resolveDefault(fs.trimmed(`/sys/class/block/${disk}/device/type`), '');
+			if (await devices[disk] != 'MMC')
+				return null;
+
+			const [ uevent, sectors ] = await Promise.all([
+				L.resolveDefault(fs.read(`/sys/class/block/${name}/uevent`), ''),
+				L.resolveDefault(fs.trimmed(`/sys/class/block/${name}/size`), '0')
+			]);
+			const size = +sectors * 512;
+			if (!Number.isSafeInteger(size) || size <= 0)
+				return null;
+
+			return { device: name, name: uevent.match(/^PARTNAME=(.+)$/m)?.[1] || name, size };
+		}))
+	).then(partitions => partitions.filter(Boolean).sort((a, b) => L.naturalCompare(a.device, b.device)));
+}
 
 const mapdata = { actions: {}, config: {} };
 
@@ -71,7 +169,8 @@ return view.extend({
 			fs.trimmed('/proc/sys/kernel/hostname'),
 			fs.trimmed('/proc/mtd'),
 			fs.trimmed('/proc/partitions'),
-			fs.trimmed('/proc/mounts')
+			fs.trimmed('/proc/mounts'),
+			loadEmmcPartitions()
 		];
 
 		return Promise.all(tasks);
@@ -101,7 +200,7 @@ return view.extend({
 		/* Currently the sysupgrade rpc call will not return, hence no promise handling */
 		fs.exec('/sbin/firstboot', [ '-r', '-y' ]);
 
-		ui.awaitReconnect('192.168.1.1', 'immortalwrt.lan');
+		ui.awaitReconnect('10.0.0.1', 'kwrt.lan');
 	},
 
 	handleRestore(ev) {
@@ -163,24 +262,25 @@ return view.extend({
 					E('p', { 'class': 'spinning' }, _('The system is rebooting now. If the restored configuration changed the current LAN IP address, you might need to reconnect manually.'))
 				]);
 
-				ui.awaitReconnect(window.location.host, '192.168.1.1', 'immortalwrt.lan');
+				ui.awaitReconnect(window.location.host, '10.0.0.1', 'kwrt.lan');
 			}, this))
 			.catch(function(e) { ui.addNotification(null, E('p', e.message)) })
 			.finally(function() { btn.firstChild.data = _('Upload archive...') });
 	},
 
-	handleBlock(hostname, ev) {
-		const mtdblock = dom.parent(ev.target, '.cbi-section').querySelector('[data-name="mtdselect"] select');
-		const mtdnumber = mtdblock.value;
-		const mtdname = mtdblock.selectedOptions[0].text.replace(/([^a-zA-Z0-9]+)/g, '-');
+	handleBlock(hostname, selector, ev) {
+		const block = dom.parent(ev.target, '.cbi-section').querySelector('[data-name="%s"] select'.format(selector));
+		const device = selector == 'mtdselect' ? 'mtdblock' + block.value : block.value;
+		const name = block.selectedOptions[0].text.replace(/([^a-zA-Z0-9]+)/g, '-');
+		const id = selector == 'mtdselect' ? 'mtd' + block.value : device;
 		const form = E('form', {
 			'method': 'post',
 			'action': L.env.cgi_base + '/cgi-download',
 			'enctype': 'application/x-www-form-urlencoded'
 		}, [
 			E('input', { 'type': 'hidden', 'name': 'sessionid', 'value': rpc.getSessionID() }),
-			E('input', { 'type': 'hidden', 'name': 'path',      'value': '/dev/mtdblock%d'.format(mtdnumber) }),
-			E('input', { 'type': 'hidden', 'name': 'filename',  'value': '%s.mtd%d.%s.bin'.format(hostname, mtdnumber, mtdname) })
+			E('input', { 'type': 'hidden', 'name': 'path',      'value': '/dev/' + device }),
+			E('input', { 'type': 'hidden', 'name': 'filename',  'value': '%s.%s.%s.bin'.format(hostname, id, name) })
 		]);
 
 		ev.currentTarget.parentNode.appendChild(form);
@@ -263,6 +363,7 @@ return view.extend({
 					body.push(E('p', {}, E('label', { 'class': 'btn' }, [
 						opts.backup_pkgs[0], ' ', _('Include in backup a list of current installed packages at /etc/backup/installed_packages.txt')
 					])));
+					opts.backup_pkgs[0].checked = true;
 				};
 
 				const cntbtn = E('button', {
@@ -304,6 +405,10 @@ return view.extend({
 				opts.keep[0].addEventListener('change', function(ev) {
 					opts.skip_orig[0].disabled = !ev.target.checked;
 					opts.backup_pkgs[0].disabled = !ev.target.checked;
+					if (ev.target.checked == false){
+						opts.skip_orig[0].checked =false
+						opts.backup_pkgs[0].checked =false
+					}
 
 				});
 
@@ -337,7 +442,7 @@ return view.extend({
 		if (opts['keep'][0].checked)
 			ui.awaitReconnect(window.location.host);
 		else
-			ui.awaitReconnect(window.location.host, '192.168.1.1', 'immortalwrt.lan');
+			ui.awaitReconnect('10.0.0.1', 'kwrt.lan');
 	},
 
 	handleBackupList(ev) {
@@ -373,10 +478,10 @@ return view.extend({
 		});
 	},
 
-	render([p_fstat, hostname, procmtd, procpart, procmounts]) {
+	render([p_fstat, hostname, procmtd, procpart, procmounts, emmcPartitions]) {
 		const has_sysupgrade = (p_fstat.type == 'file');
 		const has_rootfs_data = (procmtd.match(/"rootfs_data"/) != null) || (procmounts.match("overlayfs:/overlay / ") != null);
-		const storage_size = findStorageSize(procmtd, procpart);
+		const storage_size = findStorageSize(procmtd, procpart, procmounts);
 		let m, s, o, ss;
 
 		m = new form.JSONMap(mapdata, _('Flash operations'));
@@ -430,9 +535,23 @@ return view.extend({
 			o = ss.option(form.Button, 'mtddownload', _('Download mtdblock'));
 			o.inputstyle = 'action important';
 			o.inputtitle = _('Save mtdblock');
-			o.onclick = L.bind(this.handleBlock, this, hostname);
+			o.onclick = L.bind(this.handleBlock, this, hostname, 'mtdselect');
 		}
 
+
+		if (emmcPartitions.length) {
+			o = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Export eMMC partition'), _('Download the raw contents of the selected eMMC partition.'));
+			ss = o.subsection;
+
+			o = ss.option(form.ListValue, 'emmcselect', _('Choose eMMC partition'));
+			for (const partition of emmcPartitions)
+				o.value(partition.device, '%s (%s, %1024.2mB)'.format(partition.name, partition.device, partition.size));
+
+			o = ss.option(form.Button, 'emmcdl', _('Download eMMC partition'));
+			o.inputstyle = 'action important';
+			o.inputtitle = _('Export partition');
+			o.onclick = L.bind(this.handleBlock, this, hostname, 'emmcselect');
+		}
 
 		o = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Flash new firmware image'),
 			has_sysupgrade

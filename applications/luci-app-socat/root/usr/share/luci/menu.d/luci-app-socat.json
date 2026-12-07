@@ -1,6 +1,7 @@
 {
-	"admin/services/socat": {
+	"admin/network/socat": {
 		"title": "Socat",
+		"order": 65,
 		"action": {
 			"type": "view",
 			"path": "socat"

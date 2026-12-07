@@ -1,5 +1,6 @@
 'use strict';
 'require view';
+'require fs';
 'require poll';
 'require ui';
 'require uci';
@@ -59,6 +60,27 @@ function formatTime(epoch) {
 	}).format(date);
 }
 
+const ntpRedirectSection = 'ntp_redirect';
+
+function removeNtpRedirect() {
+	if (uci.get('firewall', ntpRedirectSection) != null)
+		uci.remove('firewall', ntpRedirectSection);
+}
+
+function setNtpRedirect() {
+	if (uci.get('firewall', ntpRedirectSection)?.['.type'] != 'redirect') {
+		removeNtpRedirect();
+		uci.add('firewall', 'redirect', ntpRedirectSection);
+	}
+
+	uci.set('firewall', ntpRedirectSection, 'name', 'Redirect NTP requests');
+	uci.set('firewall', ntpRedirectSection, 'src', 'lan');
+	uci.set('firewall', ntpRedirectSection, 'proto', 'udp');
+	uci.set('firewall', ntpRedirectSection, 'src_dport', '123');
+	uci.set('firewall', ntpRedirectSection, 'dest_port', '123');
+	uci.set('firewall', ntpRedirectSection, 'target', 'DNAT');
+}
+
 const CBILocalTime = form.DummyValue.extend({
 	renderWidget(section_id, option_id, cfgvalue) {
 		return E([], [
@@ -97,18 +119,26 @@ return view.extend({
 			callTimezone(),
 			callGetUnixtime(),
 			uci.load('luci'),
-			uci.load('system')
+			uci.load('system'),
+			uci.load('firewall'),
+			L.hasSystemFeature('zram')
+				? L.resolveDefault(fs.read('/sys/block/zram0/comp_algorithm'), '')
+				: ''
 		]);
 	},
 
-	render([ntpd_enabled, timezones, unixtime]) {
+	render([ntpd_enabled, timezones, unixtime, _luci, _system, _firewall, zram_algorithms]) {
 		let m, s, o;
+		const system_section = uci.sections('system', 'system')[0];
 
 		m = new form.Map('system',
 			_('System'),
 			_('Here you can configure the basic aspects of your device like its hostname or the timezone.'));
+		this.map = m;
+		this.systemSid = system_section?.['.name'];
 
 		m.chain('luci');
+		m.chain('firewall');
 
 		s = m.section(form.TypedSection, 'system', _('System Properties'));
 		s.anonymous = true;
@@ -207,17 +237,42 @@ return view.extend({
 		if (L.hasSystemFeature('zram')) {
 			s.tab('zram', _('ZRam Settings'));
 
+			o = s.taboption('zram', form.Flag, 'zram_enabled', _('Enable'));
+			o.enabled = '1';
+			o.disabled = '0';
+			o.default = '1';
+			o.rmempty = false;
+			o.cfgvalue = function(section_id) {
+				return String(uci.get('system', section_id, 'zram_enabled') ?? '1');
+			};
+
 			o = s.taboption('zram', form.Value, 'zram_size_mb', _('ZRam Size'), _('Size of the ZRam device in megabytes'));
 			o.optional    = true;
 			o.placeholder = 16;
 			o.datatype    = 'uinteger';
+			o.depends('zram_enabled', '1');
+
+			const supported_algorithms = String(zram_algorithms || '')
+				.trim()
+				.split(/\s+/)
+				.map(algo => algo.replace(/[\[\]]/g, ''))
+				.filter((algo, index, list) => algo && list.indexOf(algo) === index);
+			const current_algorithm = uci.get('system', '@system[0]', 'zram_comp_algo');
 
 			o = s.taboption('zram', form.ListValue, 'zram_comp_algo', _('ZRam Compression Algorithm'));
 			o.optional    = true;
-			o.default     = 'lzo';
-			o.value('lzo', 'lzo');
-			o.value('lz4', 'lz4');
-			o.value('zstd', 'zstd');
+			o.default     = current_algorithm || supported_algorithms[0] || 'lzo';
+			o.depends('zram_enabled', '1');
+
+			if (!supported_algorithms.length) {
+				[ 'lzo', 'lz4', 'zstd' ].forEach(algo => o.value(algo, algo));
+			}
+			else {
+				supported_algorithms.forEach(algo => o.value(algo, algo));
+
+				if (current_algorithm && supported_algorithms.indexOf(current_algorithm) < 0)
+					o.value(current_algorithm, '%s (%s)'.format(current_algorithm, _('unsupported')));
+			}
 		}
 
 		/*
@@ -274,8 +329,10 @@ return view.extend({
 					uci.set('system', 'ntp', 'server', default_servers);
 				}
 
-				if (!ntpd_enabled)
+				if (!ntpd_enabled) {
 					uci.set('system', 'ntp', 'enabled', 0);
+					removeNtpRedirect();
+				}
 				else
 					uci.unset('system', 'ntp', 'enabled');
 
@@ -290,6 +347,12 @@ return view.extend({
 			o = s.taboption('timesync', form.Flag, 'enable_server', _('Provide NTP server'));
 			o.ucisection = 'ntp';
 			o.depends('enabled', '1');
+			o.write = function(section_id, value) {
+				uci.set('system', 'ntp', 'enable_server', value);
+
+				if (value != '1')
+					removeNtpRedirect();
+			};
 
 			o = s.taboption('timesync', widgets.NetworkSelect, 'interface',
 				_('Bind NTP server'),
@@ -299,6 +362,21 @@ return view.extend({
 			o.multiple = false;
 			o.nocreate = true;
 			o.optional = true;
+
+			o = s.taboption('timesync', form.Flag, '_redirect', _('Redirect NTP requests'),
+				_('Redirect LAN NTP requests to this device.'));
+			o.ucisection = 'ntp';
+			o.depends({ enabled: '1', enable_server: '1' });
+			o.cfgvalue = function(section_id) {
+				return uci.get('firewall', ntpRedirectSection)?.['.type'] == 'redirect' ? '1' : '0';
+			};
+			o.write = function(section_id, value) {
+				if (value == '1')
+					setNtpRedirect();
+				else
+					removeNtpRedirect();
+			};
+			o.remove = removeNtpRedirect;
 
 			o = s.taboption('timesync', form.Flag, 'use_dhcp', _('Use DHCP advertised servers'));
 			o.ucisection = 'ntp';
@@ -324,5 +402,35 @@ return view.extend({
 
 			return mapEl;
 		});
+	},
+
+	isZramChanged() {
+		if (!L.hasSystemFeature('zram') || !this.map || !this.systemSid)
+			return false;
+
+		const enabled = this.map.lookupOption('zram_enabled', this.systemSid);
+		const size = this.map.lookupOption('zram_size_mb', this.systemSid);
+		const algo = this.map.lookupOption('zram_comp_algo', this.systemSid);
+		const current_enabled = String(uci.get('system', '@system[0]', 'zram_enabled') ?? '1');
+		const current_size = String(uci.get('system', '@system[0]', 'zram_size_mb') ?? '');
+		const current_algo = String(uci.get('system', '@system[0]', 'zram_comp_algo') ?? '');
+		const form_enabled = String(enabled ? (enabled[0].formvalue(enabled[1]) ?? '') : current_enabled);
+		const form_size = String(size ? (size[0].formvalue(size[1]) ?? '') : current_size);
+		const form_algo = String(algo ? (algo[0].formvalue(algo[1]) ?? '') : current_algo);
+
+		return (form_enabled !== current_enabled || form_size !== current_size || form_algo !== current_algo);
+	},
+
+	handleSaveApply(ev, mode) {
+		if (this.isZramChanged()) {
+			const fn = L.bind(() => {
+				callRcInit('zram', 'restart');
+				document.removeEventListener('uci-applied', fn);
+			});
+
+			document.addEventListener('uci-applied', fn);
+		}
+
+		return this.super('handleSaveApply', [ev, mode]);
 	}
 });

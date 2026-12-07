@@ -17,7 +17,7 @@ define Package/luci-mod-dashboard/conffiles
 /etc/config/dashboard
 endef
 
-include ../../luci.mk
+include $(TOPDIR)/feeds/luci/luci.mk
 
 # call BuildPackage - OpenWrt buildroot signature
 

@@ -1,6 +1,5 @@
 'use strict';
 'require baseclass';
-'require fs';
 'require rpc';
 'require uci';
 
@@ -37,16 +36,12 @@ var callCPUInfo = rpc.declare({
 
 var callCPUUsage = rpc.declare({
 	object: 'luci',
-	method: 'getCPUUsage'
-});
-
-var callTempInfo = rpc.declare({
-	object: 'luci',
 	method: 'getTempInfo'
 });
 
 return baseclass.extend({
 	title: _('System'),
+	disableCache: true,
 
 	load: function() {
 		return Promise.all([
@@ -55,7 +50,6 @@ return baseclass.extend({
 			L.resolveDefault(callCPUBench(), {}),
 			L.resolveDefault(callCPUInfo(), {}),
 			L.resolveDefault(callCPUUsage(), {}),
-			L.resolveDefault(callTempInfo(), {}),
 			L.resolveDefault(callLuciVersion(), { revision: _('unknown version'), branch: 'LuCI' }),
 			L.resolveDefault(callGetUnixtime(), 0),
 			uci.load('system')
@@ -68,19 +62,23 @@ return baseclass.extend({
 		    cpubench    = data[2],
 		    cpuinfo     = data[3],
 		    cpuusage    = data[4],
-		    tempinfo    = data[5],
-		    luciversion = data[6],
-		    unixtime    = data[7];
+		    luciversion = data[5],
+		    unixtime    = data[6];
 
-		luciversion = luciversion.branch + ' ' + luciversion.revision;
+		luciversion = luciversion.branch;
+
+		var cpuUsageText = cpuusage.cpuusage;
+		if (L.hasSystemFeature('zte_npu'))
+			cpuUsageText = (cpuUsageText || '?') + ', NPU: ' + (cpuusage.flows?.hw || 0) +
+				', Flow: ' + (cpuusage.flows?.sw || 0);
 
 		var datestr = null;
 
 		if (unixtime) {
 			var date = new Date(unixtime * 1000),
-				zn = uci.get('system', '@system[0]', 'zonename')?.replaceAll(' ', '_') || 'UTC',
-				ts = uci.get('system', '@system[0]', 'clock_timestyle') || 0,
-				hc = uci.get('system', '@system[0]', 'clock_hourcycle') || 0;
+			    zn = uci.get('system', '@system[0]', 'zonename')?.replaceAll(' ', '_') || 'UTC',
+			    ts = uci.get('system', '@system[0]', 'clock_timestyle') || 0,
+			    hc = uci.get('system', '@system[0]', 'clock_hourcycle') || 0;
 
 			datestr = new Intl.DateTimeFormat(undefined, {
 				dateStyle: 'medium',
@@ -92,8 +90,7 @@ return baseclass.extend({
 
 		var fields = [
 			_('Hostname'),         boardinfo.hostname,
-			_('Model'),            boardinfo.model + cpubench.cpubench,
-			_('Architecture'),     cpuinfo.cpuinfo || boardinfo.system,
+			_('Architecture'),     (cpuinfo.cpuinfo || boardinfo.system) + ' ' + cpubench.cpubench,
 			_('Target Platform'),  (L.isObject(boardinfo.release) ? boardinfo.release.target : ''),
 			_('Firmware Version'), (L.isObject(boardinfo.release) ? boardinfo.release.description + ' / ' : '') + (luciversion || ''),
 			_('Kernel Version'),   boardinfo.kernel,
@@ -103,13 +100,17 @@ return baseclass.extend({
 				systeminfo.load[0] / 65535.0,
 				systeminfo.load[1] / 65535.0,
 				systeminfo.load[2] / 65535.0
-			) : null,
-			_('CPU usage (%)'),    cpuusage.cpuusage
+			) : null
 		];
 
-		if (tempinfo.tempinfo) {
+		if (cpuusage.tempinfo) {
 			fields.splice(6, 0, _('Temperature'));
-			fields.splice(7, 0, tempinfo.tempinfo);
+			fields.splice(7, 0, cpuusage.tempinfo);
+		}
+
+		if (boardinfo.model != "Default string Default string") {
+			fields.splice(2, 0, _('Model'));
+			fields.splice(3, 0, boardinfo.model);
 		}
 
 		var table = E('table', { 'class': 'table' });
@@ -118,6 +119,19 @@ return baseclass.extend({
 			table.appendChild(E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td left', 'width': '33%' }, [ fields[i] ]),
 				E('td', { 'class': 'td left' }, [ (fields[i + 1] != null) ? fields[i + 1] : '?' ])
+			]));
+		}
+
+		if (uci.get('system', '@system[0]', 'links') !== '0') {
+			table.appendChild(E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td', 'colspan': 2, 'style': 'padding: 10px 12px;' }, [
+					E('div', { 'style': 'display: flex; justify-content: space-around; align-items: center; text-align: center;' }, [
+						E('a', { 'href': 'https://openwrt.ai/', 'target': '_blank' }, [ '固件下载与定制' ]),
+						E('a', { 'href': 'https://openwrt.ai/fadian/', 'target': '_blank', 'style': 'color: orangered;' }, [ '赞助' ]),
+						E('a', { 'href': 'https://github.com/kiddin9/Kwrt', 'target': '_blank' }, [ '源码与反馈' ]),
+						E('a', { 'href': 'https://t.me/opkwrt', 'target': '_blank' }, [ 'TG交流' ])
+					])
+				])
 			]));
 		}
 

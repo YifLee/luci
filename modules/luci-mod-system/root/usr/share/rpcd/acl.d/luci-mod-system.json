@@ -2,25 +2,22 @@
 	"luci-mod-system-config": {
 		"description": "Grant access to system configuration",
 		"read": {
-			"cgi-io": [ "read" ],
 			"file": {
-				"/etc/passwd": [ "read" ]
+				"/sys/block/zram0/comp_algorithm": [ "read" ]
 			},
 			"ubus": {
+				"file": [ "read" ],
 				"luci": [ "getLEDs", "getTimezones", "getUSBDevices", "getUnixtime" ],
 				"rc": [ "list" ]
 			},
-			"uci": [ "luci", "system", "rpcd" ]
+			"uci": [ "firewall", "luci", "system" ]
 		},
 		"write": {
-			"file": {
-				"/usr/sbin/uhttpd -m *": [ "exec" ]
-			},
 			"ubus": {
 				"luci": [ "setLocaltime", "setPassword" ],
 				"rc": [ "init" ]
 			},
-			"uci": [ "luci", "system" ]
+			"uci": [ "firewall", "luci", "system" ]
 		}
 	},
 
@@ -60,21 +57,6 @@
 				"/etc/opkg/keys/*": [ "write" ],
 				"/etc/apk/keys/*": [ "write" ]
 			}
-		}
-	},
-
-	"luci-mod-system-plugins": {
-		"description": "Grant access to Plugin management",
-		"read": {
-			"file": {
-				"/usr/share/ucode/luci/*": [ "read" ],
-				"/www/luci-static/resources/view/plugins": [ "list" ],
-				"/www/luci-static/resources/view/plugins/*": [ "read" ]
-			},
-			"uci": [ "luci_plugins" ]
-		},
-		"write": {
-			"uci": [ "luci_plugins" ]
 		}
 	},
 
@@ -152,6 +134,7 @@
 		},
 		"write": {
 			"file": {
+				"/etc/crontabs/root": [ "write" ],
 				"/bin/umount": [ "exec" ],
 				"/sbin/block": [ "exec" ]
 			},
@@ -169,17 +152,23 @@
 			"cgi-io": [ "backup", "download" ],
 			"file": {
 				"/dev/mtdblock[0-9]*": [ "read" ],
+				"/dev/mmcblk[0-9]*p[0-9]*": [ "read" ],
+				"/dev/mmcblk[0-9]*boot[01]": [ "read" ],
+				"/sys/class/block": [ "list" ],
+				"/sys/class/block/mmcblk[0-9]*/device/type": [ "read" ],
+				"/sys/class/block/mmcblk[0-9]*/uevent": [ "read" ],
+				"/sys/class/block/mmcblk[0-9]*/size": [ "read" ],
 				"/etc/sysupgrade.conf": [ "read" ],
 				"/lib/upgrade/platform.sh": [ "list" ],
+				"/proc/[0-9]*/mounts": [ "read" ],
 				"/proc/mounts": [ "read" ],
-				"/proc/*/mounts": [ "read" ],
 				"/proc/mtd": [ "read" ],
 				"/proc/partitions": [ "read" ],
 				"/proc/sys/kernel/hostname": [ "read" ],
 				"/sbin/sysupgrade --list-backup": [ "exec" ]
 			},
 			"ubus": {
-				"file": [ "exec", "read", "stat" ]
+				"file": [ "exec", "list", "read", "stat" ]
 			}
 		},
 		"write": {
@@ -222,16 +211,5 @@
 				"system": [ "reboot" ]
 			}
 		}
-	},
-
-	"luci-mod-system-pwpolicy": {
-		"description": "Grant access to password policy configuration",
-		"read": {
-			"uci": [ "rpcd" ]
-		},
-		"write": {
-			"uci": [ "rpcd" ]
-		}
 	}
-
 }
