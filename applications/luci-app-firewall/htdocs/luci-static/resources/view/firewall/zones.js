@@ -1,5 +1,7 @@
 'use strict';
 'require view';
+'require fs';
+'require poll';
 'require rpc';
 'require uci';
 'require form';
@@ -15,10 +17,16 @@ return view.extend({
 		expect: { result: [] }
 	}),
 
+	getRuntimeStatus() {
+		return L.resolveDefault(
+			fs.exec_direct('/usr/libexec/luci-firewall-status', [], 'json'), {});
+	},
+
 	load() {
 		return Promise.all([
 			this.callConntrackHelpers(),
-			firewall.getDefaults()
+			firewall.getDefaults(),
+			this.getRuntimeStatus()
 		]);
 	},
 
@@ -29,12 +37,41 @@ return view.extend({
 			return this.renderZones(data);
 	},
 
-	renderZones([ctHelpers, fwDefaults]) {
+	renderZones([ctHelpers, fwDefaults, runtimeStatus]) {
 		let m, s, o, out;
 		const fw4 = L.hasSystemFeature('firewall4');
+		const runtimeStatusText = E('span', {}, [ '-' ]);
+		const updateRuntimeStatus = (status) => {
+			const natModes = {
+				fullcone: 'FULLCONENAT',
+				nat1: _('Broadcom Fullcone NAT1'),
+				disabled: _('Disabled')
+			};
+			const natMode = natModes[status?.nat_mode] || _('Unknown');
+			const tcpcca = status?.tcp_cca
+				? status.tcp_cca.toUpperCase()
+				: _('Unknown');
+
+			runtimeStatusText.textContent =
+				_('Running status: %s, TCP congestion control algorithm is %s').format(natMode, tcpcca);
+		};
+		const addTCPCCAOption = () => {
+			const tcpcca = s.option(form.ListValue, 'tcpcca', _('TCP CCA'),
+				_('TCP congestion control algorithm.'));
+			tcpcca.value('bbr', 'bbr');
+			tcpcca.value('cubic', 'cubic');
+			tcpcca.value('reno', 'reno');
+			tcpcca.default = 'cubic';
+			tcpcca.rmempty = false;
+		};
+
+		updateRuntimeStatus(runtimeStatus);
 
 		m = new form.Map('firewall', _('Firewall - Zone Settings'),
 			_('The firewall creates zones over your network interfaces to control network traffic flow.'));
+		const hasQualcommECM = runtimeStatus?.ecm_available === true;
+		if (hasQualcommECM)
+			m.chain('ecm');
 
 		s = m.section(form.TypedSection, 'defaults', _('General Settings'));
 		s.anonymous = true;
@@ -56,15 +93,23 @@ return view.extend({
 
 		o = s.option(form.Flag, 'drop_invalid', _('Drop invalid packets'));
 		if (L.hasSystemFeature('fullcone')) {
-			o = s.option(form.Flag, 'fullcone', _('Enable FullCone NAT'));
+			o = s.option(form.ListValue, 'fullcone', _('Enable FullCone NAT'));
+			o.value('0', _('Disable'));
+			o.value('1', _('FULLCONENAT'));
+			o.value('2', _('Broadcom Fullcone NAT1'));
+			addTCPCCAOption();
 			if (fw4)
 				o = s.option(form.Flag, 'fullcone6', _('Enable FullCone NAT6'));
+				o.depends('fullcone', '1');
+		}
+		else {
+			addTCPCCAOption();
 		}
 
 		let p = [
-			s.option(form.ListValue, 'input', _('Input', 'firewall input')),
-			s.option(form.ListValue, 'output', _('Output', 'firewall output')),
-			s.option(form.ListValue, 'forward', _('Forward', 'firewall forward'))
+			s.option(form.ListValue, 'input', _('Input')),
+			s.option(form.ListValue, 'output', _('Output')),
+			s.option(form.ListValue, 'forward', _('Forward'))
 		];
 
 		for (let popt of p) {
@@ -75,7 +120,8 @@ return view.extend({
 
 		/* Netfilter flow offload support */
 
-		if (L.hasSystemFeature('offloading')) {
+		const hasMediatekHNAT = fw4 && runtimeStatus?.hnat_available === true;
+		if (L.hasSystemFeature('offloading') || hasMediatekHNAT || hasQualcommECM) {
 			s = m.section(form.TypedSection, 'defaults', _('Routing/NAT Offloading'),
 				_('Not fully compatible with QoS/SQM.'));
 
@@ -84,20 +130,59 @@ return view.extend({
 
 			o = s.option(form.RichListValue, "offloading_type", _("Flow offloading type"));
 			o.value('0', _("None"));
-			o.value('1', _("Software flow offloading"), _('Software based offloading for routing/NAT.'));
-			o.value('2', _("Hardware flow offloading"), _('Hardware based offloading for routing with/without NAT.') + ' ' + _(' Requires hardware NAT support.'));
+			if (L.hasSystemFeature('offloading'))
+				o.value('1', _("Software flow offloading"), _('Software based offloading for routing/NAT.'));
+			if (L.hasSystemFeature('offloading_hw'))
+				o.value('2', _("Hardware flow offloading"), _('Hardware based offloading for routing with/without NAT.') + ' ' + _(' Requires hardware NAT support.'));
+			if (hasMediatekHNAT)
+				o.value('3', _('MediaTek HNAT'), _('Hardware NAT offloading using the MediaTek vendor driver.'));
+			if (hasQualcommECM)
+				o.value('4', _('Qualcomm NSS ECM acceleration'), _('Automatically select the acceleration engine in ECM Auto mode.'));
 			o.optional = false;
 			o.load = function (section_id) {
 				const flow_offloading = uci.get('firewall', section_id, 'flow_offloading');
 				const flow_offloading_hw = uci.get('firewall', section_id, 'flow_offloading_hw');
-				return (flow_offloading === '1')
-					? (flow_offloading_hw === '1' ? '2' : '1')
+				const has_hw_offloading = L.hasSystemFeature('offloading_hw');
+				if (hasQualcommECM && uci.get('ecm', 'global', 'acceleration_engine') !== 'disabled')
+					return '4';
+				if (hasMediatekHNAT && flow_offloading === '3')
+					return '3';
+				return (flow_offloading === '1' && L.hasSystemFeature('offloading'))
+					? ((flow_offloading_hw === '1' && has_hw_offloading) ? '2' : '1')
 					: '0';
 			};
 			o.write = function(section_id, value) {
-				uci.set('firewall', section_id, 'flow_offloading', value === '0' ? null : '1');
-				uci.set('firewall', section_id, 'flow_offloading_hw', value === '2' ? '1' : null);
+				if (hasQualcommECM) {
+					if (!uci.get('ecm', 'global'))
+						uci.add('ecm', 'ecm', 'global');
+					uci.set('ecm', 'global', 'acceleration_engine', value === '4' ? 'auto' : 'disabled');
+				}
+				uci.set('firewall', section_id, 'flow_offloading', value === '3' ? '3' : ((value === '1' || value === '2') ? '1' : '0'));
+				uci.unset('firewall', section_id, 'mediatek_hnat');
+				uci.set('firewall', section_id, 'flow_offloading_hw',
+					(value === '2' && L.hasSystemFeature('offloading_hw')) ? '1' : null);
 			};
+
+			if (fw4 && L.hasSystemFeature('offloading_hw') && !L.hasSystemFeature('zte_npu')) {
+				o = s.option(form.ListValue, 'flow_offloading_hw_ipv6', _('Hardware offloading protocols'));
+				o.value('1', _('IPv4+v6 acceleration'));
+				o.value('0', _('IPv4 acceleration'));
+				o.default = '1';
+				o.rmempty = false;
+				o.retain = true;
+				o.depends('offloading_type', '2');
+			}
+
+			if (runtimeStatus?.ppe_bind_rate_available === true) {
+				o = s.option(form.Value, 'ppe_bind_rate', _('PPE bind rate threshold'),
+					_('Packets per second required for hardware flow binding. Applies to both L2B and L3 on all active PPE engines. Default: 30 pps.'));
+				o.datatype = 'and(uinteger,range(0,65535))';
+				o.default = '30';
+				o.placeholder = '30';
+				o.rmempty = false;
+				o.retain = true;
+				o.depends('offloading_type', hasMediatekHNAT ? '3' : '2');
+			}
 		}
 
 
@@ -152,8 +237,8 @@ return view.extend({
 		};
 
 		p = [
-			s.taboption('general', form.ListValue, 'input', _('Input', 'firewall input')),
-			s.taboption('general', form.ListValue, 'output', _('Output', 'firewall output')),
+			s.taboption('general', form.ListValue, 'input', _('Input')),
+			s.taboption('general', form.ListValue, 'output', _('Output')),
 			s.taboption('general', form.ListValue, 'forward', _('Intra zone forward'))
 		];
 
@@ -165,11 +250,8 @@ return view.extend({
 		}
 
 		p[0].default = fwDefaults.getInput();
-		p[0].rmempty = false;
 		p[1].default = fwDefaults.getOutput();
-		p[1].rmempty = false;
 		p[2].default = fwDefaults.getForward();
-		p[2].rmempty = false;
 
 		o = s.taboption('general', form.Flag, 'masq', _('IPv4 Masquerading'),
 			_('Enable network address and port translation IPv4 (NAT4 or NAPT4) for outbound traffic on this zone. This is typically enabled on the <em>wan</em> zone.'));
@@ -408,6 +490,24 @@ return view.extend({
 		o.filter = out.filter;
 		o.cfgvalue = out.cfgvalue;
 
-		return m.render();
+		return m.render().then(L.bind(function(mapEl) {
+			const firstSection = mapEl.querySelector('.cbi-section');
+			const statusSection = E('div', {
+				'class': 'cbi-section firewall-runtime-status',
+				'style': 'overflow-x:auto'
+			}, [
+				E('div', {
+					'style': 'padding:.75em 1.5em;color:#008000;font-size:1em;font-weight:600;white-space:nowrap'
+				}, [ runtimeStatusText ])
+			]);
+
+			firstSection.parentNode.insertBefore(statusSection, firstSection);
+
+			poll.add(L.bind(function() {
+				return this.getRuntimeStatus().then(updateRuntimeStatus);
+			}, this), 5);
+
+			return mapEl;
+		}, this));
 	}
 });

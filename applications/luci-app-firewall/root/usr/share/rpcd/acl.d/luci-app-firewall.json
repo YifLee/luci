@@ -2,23 +2,28 @@
 	"luci-app-firewall": {
 		"description": "Grant access to firewall configuration",
 		"read": {
+			"cgi-io": [ "exec" ],
 			"file": {
-				"/etc/firewall.user": [ "read" ]
+				"/etc/firewall.user": [ "read" ],
+				"/usr/libexec/luci-firewall-status": [ "exec" ]
 			},
 			"ubus": {
 				"file": [ "read" ],
 				"luci": [ "getConntrackHelpers" ]
 			},
-			"uci": [ "firewall" ]
+			"uci": [ "firewall", "ecm" ]
 		},
 		"write": {
 			"file": {
-				"/etc/firewall.user": [ "write" ]
+				"/etc/firewall.user": [ "write" ],
+				"/bin/sh -n /etc/firewall.user": [ "exec" ],
+				"/etc/init.d/firewall restart": [ "exec" ]
 			},
 			"ubus": {
-				"file": [ "write" ]
+				"file": [ "write", "exec" ],
+				"uci": [ "commit" ]
 			},
-			"uci": [ "firewall" ]
+			"uci": [ "firewall", "ecm" ]
 		}
 	}
 }
